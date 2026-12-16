@@ -1,0 +1,76 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IRONCLAD | live engine map</title>
+<style>
+:root{--bg:#06211a;--p:#0c352acc;--t:#e4fff3;--a:#5dffb0;--w:#ffc857;--r:#ff5d73}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(at 20% 0,#14614855,transparent 60%),radial-gradient(at 90% 30%,#4a2f7a44,transparent 55%),radial-gradient(at 50% 100%,#6b6a1d33,transparent 60%),var(--bg);color:var(--t);font:15px/1.4 system-ui,sans-serif;padding:12px;max-width:1100px;margin:auto}
+h1{margin:0;font-size:2.2rem;letter-spacing:.08em;background:linear-gradient(100deg,#5dffb0,#7de8ff,#c9a6ff,#ffe27a,#5dffb0);-webkit-background-clip:text;color:transparent}
+.g{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.c{background:var(--p);border:1px solid #5dffb044;border-radius:14px;padding:12px;margin-top:10px}
+#view{height:340px;padding:0;overflow:hidden;touch-action:none}
+button,select,input[type=text]{font:inherit;color:var(--t);background:#104534;border:1px solid #5dffb066;border-radius:8px;padding:7px 10px;margin:3px 2px}
+input[type=range]{width:100%;accent-color:var(--a)}label{display:flex;justify-content:space-between}
+table{width:100%;border-collapse:collapse}td{padding:4px 0}td+td{text-align:right}
+#banner{font-weight:700;min-height:1.4em}
+</style>
+<h1>IRONCLAD</h1><div id="banner" role="status">Simulation ready</div>
+<div><button id="sim">Simulate</button><button id="boost1">Boost spike</button><button id="fuel1">Fuel starvation</button><button id="hot">Coolant overheat</button><button id="freeze">Snapshot now</button><button id="reset">Repair and resume</button>
+<select id="acc" aria-label="Time compression"><option value="1">1 engine hour per second</option><option value="10" selected>10 engine hours per second</option><option value="100">100 engine hours per second</option></select></div>
+<div class="g"><div><div class="c" id="view"></div><div class="c" id="ctl"></div></div>
+<div><div class="c"><table id="health"></table></div>
+<div class="c">Truck bridge (read only)<br><input type="text" id="url" value="ws://localhost:8765" aria-label="Bridge address"><button id="live">Connect</button></div>
+<div class="c">Failure snapshots<div id="snaps"></div><button id="exp">Export .json</button></div></div></div>
+<p>Wear rates are an illustrative model, not OEM data. Do not use them for repair or dispatch decisions.</p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const S={rpm:['RPM',0,2400,1400],boost:['Boost psi',0,60,25],rail:['Fuel rail kpsi',0,36,26],ect:['Coolant °F',100,270,190],oil:['Oil psi',0,80,45]};
+const P={turbo:['Turbocharger',v=>(v.boost-35)/1.5],fuel:['Fuel system',v=>v.rpm>900?(18-v.rail)/1.5:0],cooling:['Cooling system',v=>(v.ect-220)/5],bearings:['Bearings and oil',v=>v.rpm>500?(30-v.oil)/3:0]};
+let v,h,mode='sim',frozen=false,ws,rows={},rx=.35,ry=-.6,last=performance.now();
+let snaps=[];try{snaps=JSON.parse(localStorage.ironclad||'[]')}catch(e){}
+const rate=k=>100/15000*Math.pow(2,Math.min(12,Math.max(0,P[k][1](v)))); // % per engine hour
+const opMode=()=>v.rpm<300?'OFF':v.rpm<850?'IDLE':v.boost>30?'HEAVY LOAD':'CRUISE';
+for(const k in S){const[n,a,b]=S[k];$('ctl').insertAdjacentHTML('beforeend',`<label for="${k}">${n}<b id="${k}v"></b></label><input type="range" id="${k}" min="${a}" max="${b}">`);
+ $(k).oninput=e=>{if(mode=='sim'&&!frozen){v[k]=+e.target.value}}}
+function sync(){for(const k in S){$(k).value=v[k];$(k+'v').textContent=Math.round(v[k]*10)/10;$(k).disabled=frozen||mode=='live'}}
+function table(){$('health').innerHTML=`<tr><td><b>${opMode()}</b></td><td>Health / hours to failure</td></tr>`+Object.keys(P).map(k=>{const r=rate(k),x=h[k];return`<tr><td>${P[k][0]}<br><small>wear ×${Math.round(r*150)}</small></td><td style="color:${col(x)}">${x.toFixed(1)}%<br><small>${x<=0?'FAILED':Math.round(x/r).toLocaleString()+' h'}</small></td></tr>`}).join('')}
+const col=x=>x>60?'#5dffb0':x>25?'#ffc857':'#ff5d73';
+function list(){$('snaps').innerHTML=snaps.length?'':'<p>None yet. Press a stress button to force a failure.</p>';snaps.forEach(s=>{const b=document.createElement('button');b.textContent=`${s.cause} · ${new Date(s.time).toLocaleTimeString()}`;b.onclick=()=>load(s);$('snaps').append(b)})}
+function capture(cause){const s={time:new Date().toISOString(),cause,source:mode,operatingMode:opMode(),pids:{...v},health:{...h},camera:{rx,ry}};
+ snaps=[s,...snaps].slice(0,10);try{localStorage.ironclad=JSON.stringify(snaps)}catch(e){}list();freeze(s)}
+function freeze(s){frozen=true;$('banner').textContent=`Frozen: ${s.cause} (${s.operatingMode}, ${s.source})`;$('banner').style.color='var(--r)';sync();table();paint()}
+function load(s){v={...s.pids};h={...s.health};({rx,ry}=s.camera);freeze(s)}
+function reset(){v={};for(const k in S)v[k]=S[k][3];h={turbo:100,fuel:100,cooling:100,bearings:100};frozen=false;mode='sim';if(ws){ws.onclose=null;ws.close();ws=null}$('banner').textContent='Simulation running';$('banner').style.color='var(--a)';sync();table()}
+$('sim').onclick=$('reset').onclick=reset;
+const stress=o=>()=>{if(mode=='live'||frozen)reset();Object.assign(v,o);sync()};
+$('boost1').onclick=stress({boost:47,rpm:1800});$('fuel1').onclick=stress({rail:8,rpm:1600});$('hot').onclick=stress({ect:258});
+$('freeze').onclick=()=>{if(!frozen)capture('Manual snapshot')};
+$('live').onclick=()=>{reset();try{ws=new WebSocket($('url').value)}catch(e){$('banner').textContent='Bad bridge address. Use ws://host:port';return}
+ mode='live';for(const k in v)v[k]=k=='ect'?100:0;sync();$('banner').textContent='Connecting to bridge';
+ ws.onmessage=e=>{if(frozen)return;let d;try{d=JSON.parse(e.data)}catch(x){return}let n=0;for(const k in S)if(Number.isFinite(d[k])){v[k]=d[k];n++}
+  if(!n)return;$('banner').textContent='Live data';sync();
+  if(v.rpm>500&&d.oil<15)capture('Low oil pressure');else if(d.ect>230)capture('Coolant over limit')};
+ ws.onclose=()=>{if(!frozen)$('banner').textContent='Bridge disconnected. Start ironclad_bridge.py, then Connect.'}};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(snaps,null,2)],{type:'application/json'}));a.download='ironclad-snapshots.json';a.click()};
+
+let paint=()=>{};
+try{const el=$('view'),R=new THREE.WebGLRenderer({antialias:true,alpha:true}),sc=new THREE.Scene(),cam=new THREE.PerspectiveCamera(40,1,.1,100),E=new THREE.Group(),M={};
+ el.append(R.domElement);cam.position.z=13;sc.add(E,new THREE.AmbientLight(0x88ffcc,.6));const L=new THREE.DirectionalLight(0xd9c4ff,1);L.position.set(4,6,8);sc.add(L);
+ const mat=()=>new THREE.MeshStandardMaterial({color:0x2c8a68,metalness:.6,roughness:.25});
+ const add=(g,m,x,y,z)=>{const o=new THREE.Mesh(g,m);o.position.set(x,y,z);E.add(o);return o},B=(a,b,c)=>new THREE.BoxGeometry(a,b,c),C=(r,l)=>new THREE.CylinderGeometry(r,r,l,24);
+ for(const k in P)M[k]=mat();const block=mat();
+ add(B(5.4,1.8,1.6),block,0,0,0);for(let i=0;i<6;i++)add(C(.34,.7),block,-2.2+i*.88,1.2,0);
+ add(B(4.8,.8,1.4),M.bearings,0,-1.3,0);add(C(.13,5),M.fuel,0,.9,1).rotation.z=Math.PI/2;
+ for(let i=0;i<6;i++)add(C(.07,.6),M.fuel,-2.2+i*.88,1.15,.6).rotation.x=Math.PI/4;
+ add(new THREE.TorusGeometry(.6,.3,16,32),M.turbo,.8,.5,-1.4);add(B(.35,3,2.6),M.cooling,-3.6,.2,0);
+ const fw=add(C(1.1,.35),block,3,-.2,0);fw.rotation.z=Math.PI/2;const mark=new THREE.Mesh(B(.3,.42,1.8),M.turbo);fw.add(mark);
+ const size=()=>{const w=el.clientWidth;R.setSize(w,338);cam.aspect=w/338;cam.position.z=w<500?17:13;cam.updateProjectionMatrix()};addEventListener('resize',size);size();
+ let px,py;el.onpointerdown=e=>{px=e.clientX;py=e.clientY;el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(e.buttons){ry+=(e.clientX-px)*.01;rx+=(e.clientY-py)*.01;px=e.clientX;py=e.clientY;paint()}};
+ paint=()=>{for(const k in P){M[k].color.set(col(h[k]));M[k].emissive.set(rate(k)>.05?0x661122:0)}E.rotation.set(rx,ry,0);R.render(sc,cam)};
+ var spin=dt=>{fw.rotation.x+=v.rpm/60*dt*.6}
+}catch(e){$('view').textContent='3D view unavailable on this device. Readings and snapshots still work.'}
+
+reset();list();
+let ui=0;(function loop(now){requestAnimationFrame(loop);const dt=Math.min(.25,Math.max(0,(now-last)/1000||0));last=now;if(frozen)return;
+ const hrs=dt*(mode=='live'?1/3600:+$('acc').value);if(v.rpm>0)for(const k in P){h[k]=Math.max(0,h[k]-rate(k)*hrs);if(h[k]===0){capture(P[k][0]+' failure');return}}
+ if(window.spin||typeof spin=='function')spin(dt);paint();if(now-ui>200){ui=now;table()}})(performance.now());
+</script></html>
